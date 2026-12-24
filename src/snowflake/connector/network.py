@@ -75,6 +75,7 @@ from .errors import (
     HttpError,
     InternalServerError,
     MethodNotAllowed,
+    NonRetryableTlsError,
     OperationalError,
     OtherHTTPRetryableError,
     ProgrammingError,
@@ -121,6 +122,10 @@ logger = logging.getLogger(__name__)
 Monkey patch for PyOpenSSL Socket wrapper
 """
 ssl_wrap_socket.inject_into_urllib3()
+
+# botocore builds its own SSL contexts on the real urllib3, so the patch above
+# does not reach AWS SDK requests. Hook their TLS floor separately.
+ssl_wrap_socket.inject_min_tls_version_into_botocore()
 
 # known applications
 APPLICATION_SNOWSQL = "SnowSQL"
@@ -374,8 +379,10 @@ class SnowflakeRestful:
         self._session_manager = session_manager
         self._lock_token = Lock()
 
-        # OCSP mode (OCSPMode.FAIL_OPEN by default)
-        ssl_wrap_socket.FEATURE_OCSP_MODE = (
+        # OCSP mode. FEATURE_OCSP_MODE is process-global. A later default
+        # (OCSP off) client does not overwrite a non-default already stored.
+        # FAIL_CLOSED is not overwritten by a later FAIL_OPEN.
+        ssl_wrap_socket.apply_feature_ocsp_mode(
             self._connection._ocsp_mode()
             if self._connection
             else ssl_wrap_socket.DEFAULT_OCSP_MODE
@@ -1235,7 +1242,7 @@ class SnowflakeRestful:
             Error.errorhandler_wrapper(
                 self._connection,
                 None,
-                OperationalError,
+                NonRetryableTlsError,
                 {
                     "msg": msg,
                     "errno": ER_FAILED_TO_REQUEST,
